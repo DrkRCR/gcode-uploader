@@ -20,6 +20,7 @@ export default function PrintManager({
   soundAlertFilament, setSoundAlertFilament,
   selectedMelody, setSelectedMelody, playMelody, melodies,
   setPreviewGcode,
+  requestFilamentChange,
   // Save My Print (Recovery) & Smart Park props
   interruptedJob, resumeInterruptedPrint, discardInterruptedPrint,
   smartPark, setSmartPark
@@ -419,7 +420,7 @@ export default function PrintManager({
             </div>
             {currentFilamentChange?.id && (
               <span style={{background: 'rgba(245, 158, 11, 0.2)', border: '1px solid #f59e0b', color: '#f59e0b', padding: '0.2rem 0.6rem', borderRadius: '999px', fontSize: '0.8rem', fontWeight: 'bold'}}>
-                Pause #{currentFilamentChange.id}
+                {typeof currentFilamentChange.id === 'number' ? `Pause #${currentFilamentChange.id}` : currentFilamentChange.id}
               </span>
             )}
           </div>
@@ -559,13 +560,35 @@ export default function PrintManager({
             </div>
           )}
           
-          <div className="print-controls">
+          <div className="print-controls" style={{display: 'flex', gap: '0.6rem', flexWrap: 'wrap'}}>
             {isPrinting ? (
-              <button className="btn-warning" onClick={pausePrint}><Pause size={20}/> Pause</button>
+              <button className="btn-warning" onClick={pausePrint} style={{flex: 1}}><Pause size={18}/> Pause</button>
             ) : (
-              <button className="btn-primary" onClick={resumePrint}><Play size={20}/> Resume</button>
+              <button className="btn-primary" onClick={resumePrint} style={{flex: 1}}><Play size={18}/> Resume</button>
             )}
-            <button className="btn-danger" onClick={stopPrint}><Square size={20}/> Stop</button>
+
+            <button 
+              type="button"
+              className="btn-secondary" 
+              onClick={requestFilamentChange}
+              style={{
+                flex: 1.2,
+                display: 'flex', 
+                alignItems: 'center', 
+                justifyContent: 'center',
+                gap: '0.4rem', 
+                background: 'linear-gradient(135deg, rgba(245, 158, 11, 0.2), rgba(99, 102, 241, 0.2))',
+                borderColor: '#f59e0b',
+                color: '#fef08a',
+                fontWeight: 'bold',
+                padding: '0.5rem 0.8rem'
+              }}
+              title="Pause print immediately, lock steppers (M84 S0), park nozzle safely, and open Filament Swap modal"
+            >
+              <Palette size={16} color="#f59e0b" /> Swap Spool
+            </button>
+
+            <button className="btn-danger" onClick={stopPrint} style={{flex: 1}}><Square size={18}/> Stop</button>
           </div>
         </div>
       )}

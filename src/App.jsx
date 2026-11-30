@@ -172,6 +172,7 @@ function App() {
               isFilamentChangePause={printer.isFilamentChangePause}
               currentFilamentChange={printer.currentFilamentChange}
               resumeFilamentChange={printer.resumeFilamentChange}
+              requestFilamentChange={printer.requestFilamentChange}
               unloadFilament={printer.unloadFilament}
               purgeFilament={printer.purgeFilament}
               beepPrinter={printer.beepPrinter}

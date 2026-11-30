@@ -313,8 +313,8 @@ export function usePrinter() {
   }, [processQueue]);
 
   // Smart Park & Anti-Ooze Wipe actions
-  const executeSmartPark = useCallback(() => {
-    if (!smartParkRef.current || isParkedRef.current) return;
+  const executeSmartPark = useCallback((force = false) => {
+    if ((!smartParkRef.current && !force) || isParkedRef.current) return;
     isParkedRef.current = true;
     addLog(`> Smart Park: Lifting Z 3mm, anti-ooze retract 2mm, parking at X10 Y10`);
     commandQueueRef.current.push('G91');
@@ -326,7 +326,7 @@ export function usePrinter() {
   }, [addLog, processQueue]);
 
   const executeSmartResume = useCallback(() => {
-    if (!smartParkRef.current || !isParkedRef.current) return;
+    if (!isParkedRef.current) return;
     addLog(`> Smart Resume: Priming and returning to model position`);
     commandQueueRef.current.push('G91');
     commandQueueRef.current.push('G1 E2 F1800'); // Micro-prime
@@ -481,6 +481,47 @@ export function usePrinter() {
     }, 100);
   };
 
+  const requestFilamentChange = useCallback(() => {
+    // 1. Lock steppers indefinitely so axis doesn't slip during spool change
+    sendCommand('M84 S0');
+
+    const changeInfo = {
+      id: 'Manual',
+      description: `Manual filament swap requested at line ${printIndexRef.current}`,
+      command: 'Manual Swap',
+      layer: 'Manual',
+      z: currentZRef.current > 0 ? currentZRef.current.toFixed(2) : 'N/A'
+    };
+
+    isFilamentChangePauseRef.current = true;
+    setIsFilamentChangePause(true);
+    setCurrentFilamentChange(changeInfo);
+    setIsPrinting(false);
+
+    addLog(`[MANUAL FILAMENT SWAP] Paused at Z=${changeInfo.z}mm. Steppers locked (M84 S0).`);
+
+    // 2. Safely park nozzle at safe corner away from the model
+    executeSmartPark(true);
+
+    // 3. Trigger melody / buzzer alert
+    if (beepOnFilamentRef.current || soundAlertFilamentRef.current) {
+      triggerFilamentChangeAlert(
+        beepOnFilamentRef.current ? (c) => connectionRef.current?.write(c) : null,
+        { 
+          melodyKey: selectedMelodyRef.current,
+          printerBeeper: beepOnFilamentRef.current,
+          browserSound: soundAlertFilamentRef.current 
+        }
+      );
+    }
+
+    // 4. Dispatch mobile / webhook notification
+    dispatchPrintNotification('filament_change', {
+      z: changeInfo.z,
+      layer: 'Manual Swap'
+    });
+  }, [addLog, executeSmartPark, sendCommand, setIsPrinting]);
+
   const unloadFilament = (length = 50) => {
     sendCommand('G91');
     sendCommand(`G1 E-${length} F600`);
@@ -599,6 +640,7 @@ export function usePrinter() {
     soundAlertFilament,
     setSoundAlertFilament,
     resumeFilamentChange,
+    requestFilamentChange,
     unloadFilament,
     purgeFilament,
     beepPrinter,
