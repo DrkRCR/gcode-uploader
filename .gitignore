@@ -26,3 +26,8 @@ dist-ssr
 # Temporary patches
 pending_fixes/
 apply_fixes.ps1
+
+# Desktop widget compiled binaries
+desktop-widget/*.exe
+desktop-widget/*.dll
+desktop-widget/*.pdb

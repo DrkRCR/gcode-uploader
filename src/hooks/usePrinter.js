@@ -134,13 +134,17 @@ export function usePrinter() {
           cmd = cmd.split(';')[0].trim();
         }
         
-        // Skip empty lines or pure comments synchronously
+        // Skip empty lines, pure comments, or M73 LCD progress updates synchronously
         if (!cmd) {
           continue;
         }
 
-        // Check for Filament Change / Pause triggers
         const upperCmd = cmd.toUpperCase();
+        if (/^M73(?:\s|$)/.test(upperCmd)) {
+          continue;
+        }
+
+        // Check for Filament Change / Pause triggers
         if (upperCmd.startsWith('G0') || upperCmd.startsWith('G1')) {
           const xMatch = cmd.match(/X([\d.]+)/i);
           const yMatch = cmd.match(/Y([\d.]+)/i);
@@ -602,6 +606,75 @@ export function usePrinter() {
     }
     return () => clearInterval(interval);
   }, [isPrintingState, printProgress]);
+
+  // Desktop Widget live telemetry bridge (InfinityLayersWidget.exe on 127.0.0.1:17488)
+  const widgetSnapshotRef = useRef(null);
+  widgetSnapshotRef.current = {
+    isConnected,
+    isPrinting: isPrintingState,
+    isPaused: !isPrintingState && printProgress > 0 && !isFilamentChangePause && !isWaitingForClear,
+    isFilamentChangePause,
+    isWaitingForClear,
+    printProgress,
+    hotendTemp,
+    hotendTarget,
+    bedTemp,
+    bedTarget,
+    liveEta: liveEta || '',
+    elapsedTime: elapsedTimeStr || '',
+    fileName: activeFileNameRef.current || '',
+    printerName: getProfileById(activeProfileId)?.name || '3D Printer',
+    currentZ: currentZRef.current || 0,
+    currentLine: printIndexRef.current || 0,
+    totalLines: gcodeLinesRef.current?.length || 0,
+    currentCopy: completedCopies + 1,
+    totalCopies,
+    timestamp: Date.now()
+  };
+
+  const widgetActionsRef = useRef({});
+  widgetActionsRef.current = {
+    pause: pausePrint,
+    resume: isFilamentChangePause ? resumeFilamentChange : resumePrint,
+    beep: () => beepPrinter(1000, 200)
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    let timerId = null;
+
+    const pushTelemetry = async () => {
+      if (cancelled) return;
+      let nextDelayMs = 1500;
+      try {
+        const res = await fetch('http://127.0.0.1:17488/telemetry', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(widgetSnapshotRef.current)
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.command && widgetActionsRef.current[data.command]) {
+            widgetActionsRef.current[data.command]();
+          }
+        } else {
+          nextDelayMs = 5000;
+        }
+      } catch {
+        // Desktop widget not running; back off polling to minimize overhead
+        nextDelayMs = 7000;
+      }
+      if (!cancelled) {
+        timerId = setTimeout(pushTelemetry, nextDelayMs);
+      }
+    };
+
+    timerId = setTimeout(pushTelemetry, 800);
+    return () => {
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+    };
+  }, []);
 
   return {
     isConnected,

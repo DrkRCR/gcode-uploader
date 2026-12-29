@@ -1,10 +1,8 @@
-import { useState } from 'react';
-import { Sliders, X, Check, Download, Plus, Trash2, Thermometer, Layers, Zap } from 'lucide-react';
-import { analyzeGcode } from '../lib/gcodeAnalyzer';
+import { useState, useMemo } from 'react';
+import { Sliders, X, Check, Download, Plus, Trash2, Thermometer, Layers, AlertTriangle } from 'lucide-react';
+import { analyzeGcode, injectPauseInGcode, removePauseFromGcode } from '../lib/gcodeAnalyzer';
 
 export default function GcodeTweakerModal({ isOpen, onClose, gcodeContent, fileName, onApplyChanges }) {
-  if (!isOpen || !gcodeContent) return null;
-
   const [activeTab, setActiveTab] = useState('pause'); // 'pause' | 'temp'
   const [targetLayer, setTargetLayer] = useState('');
   const [targetZ, setTargetZ] = useState('');
@@ -14,62 +12,45 @@ export default function GcodeTweakerModal({ isOpen, onClose, gcodeContent, fileN
   const [overrideBed, setOverrideBed] = useState('');
 
   const [feedback, setFeedback] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const fileSummary = useMemo(() => {
+    if (!isOpen || !gcodeContent) return null;
+    return analyzeGcode(gcodeContent);
+  }, [isOpen, gcodeContent]);
+
+  if (!isOpen || !gcodeContent) return null;
+
+  const showSuccess = (msg) => {
+    setErrorMsg('');
+    setFeedback(msg);
+    setTimeout(() => setFeedback(''), 4000);
+  };
 
   // 1. Inject Pause at Layer or Height
   const handleInjectPause = () => {
-    const lines = gcodeContent.split('\n');
-    let injectedIndex = -1;
-    let description = '';
+    setErrorMsg('');
+    const result = injectPauseInGcode(gcodeContent, {
+      targetLayer: targetLayer.trim(),
+      targetZ: targetZ.trim(),
+      pauseType
+    });
 
-    if (targetLayer) {
-      const layerNum = parseInt(targetLayer);
-      // Look for ;LAYER:<num> or ;LAYER_CHANGE
-      let currentLayer = 0;
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i].trim();
-        const curaMatch = line.match(/^;LAYER:(\d+)/i);
-        if (curaMatch) {
-          currentLayer = parseInt(curaMatch[1]) + 1;
-        } else if (line.match(/^;LAYER_CHANGE/i)) {
-          currentLayer++;
-        }
-        if (currentLayer === layerNum) {
-          injectedIndex = i + 1;
-          description = `Injected ${pauseType} at Layer ${layerNum}`;
-          break;
-        }
-      }
-    } else if (targetZ) {
-      const zHeight = parseFloat(targetZ);
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i].split(';')[0].trim().toUpperCase();
-        if (line.startsWith('G0') || line.startsWith('G1')) {
-          const zMatch = line.match(/Z([\d.]+)/);
-          if (zMatch && parseFloat(zMatch[1]) >= zHeight - 0.05) {
-            injectedIndex = i;
-            description = `Injected ${pauseType} at Z=${zHeight}mm`;
-            break;
-          }
-        }
-      }
-    }
-
-    if (injectedIndex === -1) {
-      alert("Could not locate the requested layer or height in this G-Code file.");
+    if (!result.success) {
+      setErrorMsg(result.error);
       return;
     }
 
-    const pauseCommand = pauseType === 'M600' 
-      ? `\n; --- INJECTED BY INFINITY LAYERS QUICK TWEAKER ---\n;COLOR_CHANGE,START\nM600\n;COLOR_CHANGE,STOP\n`
-      : `\n; --- INJECTED BY INFINITY LAYERS QUICK TWEAKER ---\nM0 Pause at Layer\n`;
-
-    lines.splice(injectedIndex, 0, pauseCommand);
-    const updatedContent = lines.join('\n');
-    onApplyChanges(updatedContent);
-    setFeedback(`Success! ${description}`);
-    setTimeout(() => setFeedback(''), 4000);
+    onApplyChanges(result.gcode);
+    showSuccess(`Success! ${result.description}`);
     setTargetLayer('');
     setTargetZ('');
+  };
+
+  const handleRemovePause = (lineIndex) => {
+    const updated = removePauseFromGcode(gcodeContent, lineIndex);
+    onApplyChanges(updated);
+    showSuccess('Removed pause point from G-Code.');
   };
 
   // 2. Override Temperatures in G-code
@@ -103,8 +84,7 @@ export default function GcodeTweakerModal({ isOpen, onClose, gcodeContent, fileN
 
     const updatedContent = lines.join('\n');
     onApplyChanges(updatedContent);
-    setFeedback(`Updated ${hotendCount} hotend commands and ${bedCount} bed commands!`);
-    setTimeout(() => setFeedback(''), 4000);
+    showSuccess(`Updated ${hotendCount} hotend commands and ${bedCount} bed commands!`);
   };
 
   // 3. Download modified file
@@ -175,9 +155,16 @@ export default function GcodeTweakerModal({ isOpen, onClose, gcodeContent, fileN
         {/* Tab 1: Inject Pause */}
         {activeTab === 'pause' && (
           <div style={{background: 'rgba(0,0,0,0.25)', padding: '1rem', borderRadius: '10px', display: 'flex', flexDirection: 'column', gap: '0.8rem'}}>
-            <span style={{fontSize: '0.85rem', color: 'var(--text-main)', fontWeight: 600}}>
-              Insert Filament Change or Pause
-            </span>
+            <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem'}}>
+              <span style={{fontSize: '0.85rem', color: 'var(--text-main)', fontWeight: 600}}>
+                Insert Filament Change or Pause
+              </span>
+              {fileSummary && (
+                <span style={{fontSize: '0.72rem', color: '#a5b4fc', background: 'rgba(99, 102, 241, 0.15)', padding: '0.15rem 0.5rem', borderRadius: '999px'}}>
+                  Layers: 1–{fileSummary.totalLayers} | Max Z: {fileSummary.bounds.z}mm
+                </span>
+              )}
+            </div>
             <p style={{fontSize: '0.78rem', color: 'var(--text-muted)'}}>
               Pick a layer number or exact Z-height where you want the printer to pause for a color swap or insert a hardware nut/magnet.
             </p>
@@ -188,9 +175,10 @@ export default function GcodeTweakerModal({ isOpen, onClose, gcodeContent, fileN
                 <input 
                   type="number" 
                   min="1" 
+                  max={fileSummary?.totalLayers || undefined}
                   placeholder="e.g. 24" 
                   value={targetLayer} 
-                  onChange={(e) => { setTargetLayer(e.target.value); setTargetZ(''); }}
+                  onChange={(e) => { setTargetLayer(e.target.value); setTargetZ(''); setErrorMsg(''); }}
                   style={{width: '100%', padding: '0.4rem', fontSize: '0.85rem'}}
                 />
               </div>
@@ -198,10 +186,11 @@ export default function GcodeTweakerModal({ isOpen, onClose, gcodeContent, fileN
                 <label style={{fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block', marginBottom: '0.2rem'}}>Or at Z-Height (mm)</label>
                 <input 
                   type="number" 
+                  min="0"
                   step="0.1" 
                   placeholder="e.g. 4.8" 
                   value={targetZ} 
-                  onChange={(e) => { setTargetZ(e.target.value); setTargetLayer(''); }}
+                  onChange={(e) => { setTargetZ(e.target.value); setTargetLayer(''); setErrorMsg(''); }}
                   style={{width: '100%', padding: '0.4rem', fontSize: '0.85rem'}}
                 />
               </div>
@@ -228,6 +217,32 @@ export default function GcodeTweakerModal({ isOpen, onClose, gcodeContent, fileN
             >
               <Plus size={15} /> Inject Pause Command
             </button>
+
+            {fileSummary?.filamentChanges?.length > 0 && (
+              <div style={{marginTop: '0.4rem', borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '0.6rem'}}>
+                <div style={{fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.4rem', fontWeight: 600}}>
+                  Configured Pauses ({fileSummary.filamentChanges.length})
+                </div>
+                <div style={{maxHeight: '110px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.3rem'}}>
+                  {fileSummary.filamentChanges.map((fc) => (
+                    <div key={`${fc.id}-${fc.lineIndex}`} style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'rgba(0,0,0,0.3)', padding: '0.3rem 0.5rem', borderRadius: '6px', fontSize: '0.76rem'}}>
+                      <span>
+                        <strong>#{fc.id}:</strong> Z={fc.z}mm {fc.layer ? `(Layer ${fc.layer})` : ''} — <code style={{color: '#93c5fd'}}>{fc.command}</code>
+                      </span>
+                      <button
+                        type="button"
+                        className="btn-icon"
+                        onClick={() => handleRemovePause(fc.lineIndex)}
+                        title="Remove this pause"
+                        style={{padding: '0.15rem', color: '#f87171', background: 'transparent'}}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -277,6 +292,12 @@ export default function GcodeTweakerModal({ isOpen, onClose, gcodeContent, fileN
             >
               <Check size={15} /> Apply New Temperatures
             </button>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div style={{fontSize: '0.82rem', color: '#fca5a5', textAlign: 'center', background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.35)', padding: '0.45rem', borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem'}}>
+            <AlertTriangle size={14} /> {errorMsg}
           </div>
         )}
 

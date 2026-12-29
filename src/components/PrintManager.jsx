@@ -4,7 +4,7 @@ import {
   Palette, Bell, Volume2, ArrowUpFromLine, ArrowDownToLine, Layers, Music,
   Sliders, ShieldAlert, Trash2
 } from 'lucide-react';
-import { analyzeGcode } from '../lib/gcodeAnalyzer';
+import { analyzeGcode, stripM73Commands } from '../lib/gcodeAnalyzer';
 import { getProfileById } from '../lib/printers';
 import GcodeTweakerModal from './GcodeTweakerModal';
 
@@ -34,6 +34,27 @@ export default function PrintManager({
   const [copies, setCopies] = useState(1);
   const [showChangesList, setShowChangesList] = useState(false);
   const [showTweakerModal, setShowTweakerModal] = useState(false);
+  const [stripStats, setStripStats] = useState(null);
+
+  const processIncomingGcode = (rawContent, selectedFile) => {
+    const { gcode, removedCount, savedBytes } = stripM73Commands(rawContent);
+    setFile(selectedFile);
+    setGcodeContent(gcode);
+    setPreviewGcode?.(gcode);
+    setStripStats({ removedCount, savedBytes });
+
+    const result = analyzeGcode(gcode);
+
+    let profileToUseId = activeProfileId;
+    if (result.suggestedProfile && result.suggestedProfile !== activeProfileId) {
+      profileToUseId = result.suggestedProfile;
+      setActiveProfileId(profileToUseId); // Auto-detect
+    }
+
+    setAnalysis(result);
+    validateGcode(result, profileToUseId);
+    setShowPreflight(true);
+  };
 
   const handleApplyTweaks = (updatedGcode) => {
     setGcodeContent(updatedGcode);
@@ -46,23 +67,9 @@ export default function PrintManager({
   const handleFileChange = (e) => {
     const selected = e.target.files[0];
     if (selected) {
-      setFile(selected);
       const reader = new FileReader();
       reader.onload = (event) => {
-        const content = event.target.result;
-        setGcodeContent(content);
-        setPreviewGcode?.(content);
-        const result = analyzeGcode(content);
-        
-        let profileToUseId = activeProfileId;
-        if (result.suggestedProfile && result.suggestedProfile !== activeProfileId) {
-          profileToUseId = result.suggestedProfile;
-          setActiveProfileId(profileToUseId); // Auto-detect
-        }
-        
-        setAnalysis(result);
-        validateGcode(result, profileToUseId);
-        setShowPreflight(true);
+        processIncomingGcode(event.target.result, selected);
       };
       reader.readAsText(selected);
     }
@@ -73,20 +80,7 @@ export default function PrintManager({
       const res = await fetch('/multi_color_test_sample.gcode');
       if (!res.ok) throw new Error('Sample file could not be fetched');
       const content = await res.text();
-      setFile({ name: 'multi_color_test_sample.gcode' });
-      setGcodeContent(content);
-      setPreviewGcode?.(content);
-      const result = analyzeGcode(content);
-      
-      let profileToUseId = activeProfileId;
-      if (result.suggestedProfile && result.suggestedProfile !== activeProfileId) {
-        profileToUseId = result.suggestedProfile;
-        setActiveProfileId(profileToUseId);
-      }
-      
-      setAnalysis(result);
-      validateGcode(result, profileToUseId);
-      setShowPreflight(true);
+      processIncomingGcode(content, { name: 'multi_color_test_sample.gcode' });
     } catch (err) {
       console.error(err);
       alert('Could not load demo G-Code file: ' + err.message);
@@ -123,6 +117,7 @@ export default function PrintManager({
     setWarnings([]);
     setCopies(1);
     setShowChangesList(false);
+    setStripStats(null);
   };
 
   return (
@@ -227,6 +222,11 @@ export default function PrintManager({
             <p><strong>Est. Time:</strong> {analysis.estimatedTime || 'Unknown'}</p>
             <p><strong>Dimensions:</strong> {analysis.bounds.x}x{analysis.bounds.y}x{analysis.bounds.z}mm</p>
             <p><strong>Peak Temps:</strong> H:{analysis.temps.hotend}°C / B:{analysis.temps.bed}°C</p>
+            {stripStats && (stripStats.removedCount > 0 || stripStats.savedBytes > 0) && (
+              <p style={{color: '#10b981', fontSize: '0.85rem'}}>
+                <strong>Lightweight Mode:</strong> Stripped {stripStats.removedCount} <code>M73</code> cmd{stripStats.removedCount === 1 ? '' : 's'} ({(stripStats.savedBytes / 1024).toFixed(1)} KB saved)
+              </p>
+            )}
             
             <div style={{marginTop: '0.8rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem'}}>
               <div style={{display: 'flex', alignItems: 'center', gap: '0.8rem'}}>

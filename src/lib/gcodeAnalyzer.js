@@ -1,3 +1,37 @@
+/**
+ * Strips M73 progress-reporting commands, carriage returns, and blank lines
+ * from incoming G-code so files are lighter in RAM/storage and faster to stream on older devices.
+ */
+export function stripM73Commands(gcodeString) {
+  if (typeof gcodeString !== 'string' || !gcodeString) {
+    return { gcode: '', removedCount: 0, savedBytes: 0 };
+  }
+
+  const lines = gcodeString.split(/\r?\n/);
+  const keptLines = [];
+  let removedCount = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+
+    // Inspect only the command portion before any inline ';' comment
+    const commentIdx = trimmed.indexOf(';');
+    const cmdPart = (commentIdx === -1 ? trimmed : trimmed.slice(0, commentIdx)).trim().toUpperCase();
+
+    if (/^M73(?:\s|$)/.test(cmdPart)) {
+      removedCount++;
+      continue;
+    }
+
+    keptLines.push(trimmed);
+  }
+
+  const gcode = keptLines.join('\n');
+  const savedBytes = Math.max(0, gcodeString.length - gcode.length);
+  return { gcode, removedCount, savedBytes };
+}
+
 export function analyzeGcode(gcodeString) {
   let maxX = 0, maxY = 0, maxZ = 0;
   let maxHotend = 0, maxBed = 0;
@@ -236,4 +270,249 @@ export function analyzeGcode(gcodeString) {
     totalColors: filamentChanges.length + 1,
     totalLayers: totalLayers || Math.max(1, Math.round(maxZ / 0.2))
   };
+}
+
+/**
+ * Finds the start line of the actual printed model (skipping start-G-code homing/priming).
+ */
+function findPrintBodyStart(lines) {
+  let firstLayerMarker = -1;
+  let firstExtrusionZLine = -1;
+  let lastZMove = -1;
+  let isRelative = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+
+    if (trimmed.startsWith(';')) {
+      if (
+        firstLayerMarker === -1 &&
+        (/^;LAYER:\d+/i.test(trimmed) || /^;LAYER_CHANGE/i.test(trimmed) || /^;AFTER_LAYER_CHANGE/i.test(trimmed))
+      ) {
+        firstLayerMarker = i;
+        break;
+      }
+      continue;
+    }
+
+    const cmd = trimmed.split(';')[0].trim().toUpperCase();
+    if (cmd === 'G91') { isRelative = true; continue; }
+    if (cmd === 'G90') { isRelative = false; continue; }
+
+    if (!isRelative && (cmd.startsWith('G0') || cmd.startsWith('G1'))) {
+      if (/\bZ[\d.]+/.test(cmd)) lastZMove = i;
+      const eMatch = cmd.match(/\bE(-?[\d.]+)/);
+      if (eMatch && parseFloat(eMatch[1]) > 0 && firstExtrusionZLine === -1) {
+        firstExtrusionZLine = lastZMove !== -1 ? lastZMove : i;
+      }
+    }
+  }
+
+  if (firstLayerMarker !== -1) return firstLayerMarker;
+  if (firstExtrusionZLine !== -1) return firstExtrusionZLine;
+  return 0;
+}
+
+/**
+ * Advances past layer-header comments and the layer's opening Z move so a pause
+ * sits cleanly at the target layer's Z height.
+ */
+function advancePastLayerHeader(lines, idx) {
+  let cursor = idx + 1;
+  const limit = Math.min(lines.length, idx + 8);
+  while (cursor < limit) {
+    const t = lines[cursor].trim();
+    if (!t || t.startsWith(';')) {
+      // Stop before any existing color-change marker so we don't skip past it
+      if (/^;COLOR_CHANGE/i.test(t)) break;
+      cursor++;
+      continue;
+    }
+    const cmd = t.split(';')[0].trim().toUpperCase();
+    if ((cmd.startsWith('G0') || cmd.startsWith('G1')) && /\bZ[\d.]+/.test(cmd) && !/\bE[\d.]+/.test(cmd)) {
+      cursor++;
+      break;
+    }
+    break;
+  }
+  return cursor;
+}
+
+/**
+ * Locates the line index where a pause command should be injected by layer # or Z height (mm).
+ */
+export function findPauseInjectionIndex(lines, { targetLayer, targetZ }) {
+  if (!Array.isArray(lines) || lines.length === 0) return -1;
+
+  if (targetLayer !== undefined && targetLayer !== null && targetLayer !== '') {
+    const layerNum = parseInt(targetLayer, 10);
+    if (isNaN(layerNum) || layerNum < 1) return -1;
+
+    // Detect layer comment convention in a quick pass
+    let hasLayerNumber = false;
+    let hasZeroIndexedLayer = false;
+    let hasLayerChange = false;
+    let hasAfterLayerChange = false;
+
+    for (let i = 0; i < lines.length; i++) {
+      const t = lines[i].trim();
+      if (!t.startsWith(';')) continue;
+      if (/^;LAYER:0\b/i.test(t)) { hasLayerNumber = true; hasZeroIndexedLayer = true; break; }
+      if (/^;LAYER:\d+/i.test(t)) hasLayerNumber = true;
+      else if (/^;LAYER_CHANGE/i.test(t)) hasLayerChange = true;
+      else if (/^;AFTER_LAYER_CHANGE/i.test(t)) hasAfterLayerChange = true;
+    }
+
+    if (hasLayerNumber) {
+      for (let i = 0; i < lines.length; i++) {
+        const m = lines[i].trim().match(/^;LAYER:(\d+)/i);
+        if (m) {
+          const parsed = parseInt(m[1], 10);
+          const displayLayer = hasZeroIndexedLayer ? parsed + 1 : parsed;
+          if (displayLayer === layerNum) {
+            return advancePastLayerHeader(lines, i);
+          }
+        }
+      }
+      return -1;
+    }
+
+    if (hasLayerChange || hasAfterLayerChange) {
+      const markerRegex = hasLayerChange ? /^;LAYER_CHANGE/i : /^;AFTER_LAYER_CHANGE/i;
+      let currentLayer = 0;
+      for (let i = 0; i < lines.length; i++) {
+        if (markerRegex.test(lines[i].trim())) {
+          currentLayer++;
+          if (currentLayer === layerNum) {
+            return advancePastLayerHeader(lines, i);
+          }
+        }
+      }
+      return -1;
+    }
+
+    // Fallback for commentless G-code: count Z increases after print body starts
+    const startIdx = findPrintBodyStart(lines);
+    let currentLayer = 0;
+    let lastZ = -1;
+    let isRelative = false;
+
+    for (let i = startIdx; i < lines.length; i++) {
+      const t = lines[i].trim();
+      if (!t || t.startsWith(';')) continue;
+      const cmd = t.split(';')[0].trim().toUpperCase();
+      if (cmd === 'G91') { isRelative = true; continue; }
+      if (cmd === 'G90') { isRelative = false; continue; }
+      if (!isRelative && (cmd.startsWith('G0') || cmd.startsWith('G1'))) {
+        const zMatch = cmd.match(/\bZ([\d.]+)/);
+        if (zMatch) {
+          const zVal = parseFloat(zMatch[1]);
+          if (lastZ < 0 || zVal - lastZ >= 0.05) {
+            currentLayer++;
+            lastZ = zVal;
+            if (currentLayer === layerNum) {
+              return i + 1;
+            }
+          }
+        }
+      }
+    }
+    return -1;
+  }
+
+  if (targetZ !== undefined && targetZ !== null && targetZ !== '') {
+    const zHeight = parseFloat(targetZ);
+    if (isNaN(zHeight) || zHeight < 0) return -1;
+
+    const startIdx = findPrintBodyStart(lines);
+    let isRelative = false;
+
+    for (let i = startIdx; i < lines.length; i++) {
+      const trimmed = lines[i].trim();
+      if (!trimmed) continue;
+
+      if (trimmed.startsWith(';')) {
+        const zCommentMatch = trimmed.match(/^;Z:\s*([\d.]+)/i);
+        if (zCommentMatch && parseFloat(zCommentMatch[1]) >= zHeight - 0.05) {
+          return advancePastLayerHeader(lines, i);
+        }
+        continue;
+      }
+
+      const cmd = trimmed.split(';')[0].trim().toUpperCase();
+      if (cmd === 'G91') { isRelative = true; continue; }
+      if (cmd === 'G90') { isRelative = false; continue; }
+
+      if (!isRelative && (cmd.startsWith('G0') || cmd.startsWith('G1'))) {
+        const zMatch = cmd.match(/\bZ([\d.]+)/);
+        if (zMatch && parseFloat(zMatch[1]) >= zHeight - 0.05) {
+          return i + 1;
+        }
+      }
+    }
+  }
+
+  return -1;
+}
+
+/**
+ * Inserts an M600 or M0 pause block into G-code at the specified layer # or Z height.
+ */
+export function injectPauseInGcode(gcodeString, { targetLayer, targetZ, pauseType = 'M600' }) {
+  if (typeof gcodeString !== 'string' || !gcodeString) {
+    return { success: false, error: 'No G-Code content loaded.' };
+  }
+
+  const lines = gcodeString.split(/\r?\n/);
+  const injectedIndex = findPauseInjectionIndex(lines, { targetLayer, targetZ });
+
+  if (injectedIndex === -1) {
+    return {
+      success: false,
+      error: targetLayer
+        ? `Could not locate Layer ${targetLayer} in this G-Code file.`
+        : `Could not locate Z=${targetZ}mm in this G-Code file.`
+    };
+  }
+
+  const pauseLines = pauseType === 'M600'
+    ? ['; --- INJECTED BY INFINITY LAYERS QUICK TWEAKER ---', ';COLOR_CHANGE,START', 'M600', ';COLOR_CHANGE,STOP']
+    : ['; --- INJECTED BY INFINITY LAYERS QUICK TWEAKER ---', 'M0 Pause at Layer'];
+
+  lines.splice(injectedIndex, 0, ...pauseLines);
+
+  const locationLabel = targetLayer ? `Layer ${targetLayer}` : `Z=${targetZ}mm`;
+  return {
+    success: true,
+    gcode: lines.join('\n'),
+    injectedIndex,
+    description: `Injected ${pauseType} at ${locationLabel}`
+  };
+}
+
+/**
+ * Removes a pause command (and any adjacent Quick Tweaker / COLOR_CHANGE marker lines).
+ */
+export function removePauseFromGcode(gcodeString, lineIndex) {
+  if (typeof gcodeString !== 'string' || !gcodeString) return gcodeString;
+  const lines = gcodeString.split(/\r?\n/);
+  if (lineIndex < 0 || lineIndex >= lines.length) return gcodeString;
+
+  const isMarker = (idx) => {
+    if (idx < 0 || idx >= lines.length) return false;
+    const t = lines[idx].trim().toUpperCase();
+    return (
+      t.includes('INJECTED BY INFINITY LAYERS QUICK TWEAKER') ||
+      t.startsWith(';COLOR_CHANGE')
+    );
+  };
+
+  let start = lineIndex;
+  let end = lineIndex;
+  while (start > 0 && isMarker(start - 1)) start--;
+  while (end + 1 < lines.length && isMarker(end + 1)) end++;
+
+  lines.splice(start, end - start + 1);
+  return lines.join('\n');
 }
