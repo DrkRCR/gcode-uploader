@@ -1,49 +1,108 @@
-import { useState, useEffect } from 'react';
-import { Grid, RefreshCw, Layers, CheckCircle, AlertTriangle, Play, HelpCircle } from 'lucide-react';
-import { parseBedMeshFromLogs, getDemoBedMesh } from '../lib/bedMeshParser';
+import { useState, useEffect, useRef, useMemo } from 'react';
+import { Grid, RefreshCw, Play, Trash2 } from 'lucide-react';
+import { parseBedMeshFromLogs, getDemoBedMesh, isValidBedMesh } from '../lib/bedMeshParser';
+
+function getMeshSignature(mesh) {
+  if (!mesh || !Array.isArray(mesh.grid)) return '';
+  return `${mesh.rows}x${mesh.cols}:${mesh.grid.map((r) => r.join(',')).join('|')}`;
+}
 
 export default function BedMeshVisualizer({ terminalLogs, sendCommand }) {
-  const [meshData, setMeshData] = useState(() => {
-    // Try to load cached mesh from localStorage
+  const [cachedMesh, setCachedMesh] = useState(() => {
+    // Load cached mesh from localStorage only if it passes sanity validation
     try {
       const saved = localStorage.getItem('last_bed_mesh');
-      if (saved) return JSON.parse(saved);
-    } catch {}
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (isValidBedMesh(parsed)) return parsed;
+        localStorage.removeItem('last_bed_mesh');
+      }
+    } catch {
+      try {
+        localStorage.removeItem('last_bed_mesh');
+      } catch {
+        // ignore storage errors
+      }
+    }
     return null;
   });
 
+  const [dismissedSig, setDismissedSig] = useState('');
   const [isQuerying, setIsQuerying] = useState(false);
+  const [queryStartSig, setQueryStartSig] = useState('');
+  const queryTimerRef = useRef(null);
 
-  // Watch terminal logs whenever they update
+  const parsedFromLogs = useMemo(
+    () => parseBedMeshFromLogs(terminalLogs),
+    [terminalLogs]
+  );
+  const parsedSig = getMeshSignature(parsedFromLogs);
+
+  const meshData =
+    parsedFromLogs && parsedSig !== dismissedSig
+      ? parsedFromLogs
+      : cachedMesh;
+
+  const activeSig = getMeshSignature(meshData);
+  const showSpinner = isQuerying && activeSig === queryStartSig;
+
   useEffect(() => {
-    if (!terminalLogs || terminalLogs.length === 0) return;
-    const parsed = parseBedMeshFromLogs(terminalLogs);
-    if (parsed) {
-      setMeshData(parsed);
-      try {
-        localStorage.setItem('last_bed_mesh', JSON.stringify(parsed));
-      } catch {}
-      setIsQuerying(false);
+    return () => {
+      if (queryTimerRef.current) clearTimeout(queryTimerRef.current);
+    };
+  }, []);
+
+  // Persist valid parsed meshes to localStorage
+  useEffect(() => {
+    if (!parsedFromLogs || parsedSig === dismissedSig) return;
+    try {
+      localStorage.setItem('last_bed_mesh', JSON.stringify(parsedFromLogs));
+    } catch {
+      // ignore storage quota errors
     }
-  }, [terminalLogs]);
+  }, [parsedFromLogs, parsedSig, dismissedSig]);
 
   const queryMesh = () => {
+    setDismissedSig('');
+    setQueryStartSig(activeSig);
     setIsQuerying(true);
+    if (queryTimerRef.current) clearTimeout(queryTimerRef.current);
+    queryTimerRef.current = setTimeout(() => setIsQuerying(false), 12000);
     sendCommand('M420 V'); // Marlin report bed leveling mesh
   };
 
   const runAutoLevel = () => {
     if (window.confirm("Start G29 Auto Bed Leveling probing sequence? (Ensure nozzle and bed are clear of objects)")) {
+      setDismissedSig('');
+      setQueryStartSig(activeSig);
       setIsQuerying(true);
+      if (queryTimerRef.current) clearTimeout(queryTimerRef.current);
+      queryTimerRef.current = setTimeout(() => setIsQuerying(false), 180000);
       sendCommand('G28'); // Home all axes first
       sendCommand('G29'); // Auto bed level
       sendCommand('M420 V'); // Print report
     }
   };
 
+  const clearMesh = () => {
+    if (parsedSig) setDismissedSig(parsedSig);
+    setCachedMesh(null);
+    setIsQuerying(false);
+    if (queryTimerRef.current) {
+      clearTimeout(queryTimerRef.current);
+      queryTimerRef.current = null;
+    }
+    try {
+      localStorage.removeItem('last_bed_mesh');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const loadDemo = () => {
     const demo = getDemoBedMesh();
-    setMeshData(demo);
+    if (parsedSig) setDismissedSig(parsedSig);
+    setCachedMesh(demo);
   };
 
   // Helper to get color for height value (deviation in mm)
@@ -78,7 +137,7 @@ export default function BedMeshVisualizer({ terminalLogs, sendCommand }) {
             style={{fontSize: '0.75rem', padding: '0.3rem 0.6rem'}}
             title="Send M420 V to read stored bed leveling mesh"
           >
-            <RefreshCw size={13} className={isQuerying ? "spin-icon" : ""} /> Read Mesh (M420 V)
+            <RefreshCw size={13} className={showSpinner ? "spin-icon" : ""} /> Read Mesh (M420 V)
           </button>
           <button 
             type="button" 
@@ -89,6 +148,18 @@ export default function BedMeshVisualizer({ terminalLogs, sendCommand }) {
           >
             <Play size={12} /> Probe (G29)
           </button>
+          {meshData && (
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={clearMesh}
+              style={{fontSize: '0.75rem', padding: '0.3rem 0.5rem'}}
+              title="Clear cached bed mesh"
+              aria-label="Clear cached bed mesh"
+            >
+              <Trash2 size={13} />
+            </button>
+          )}
         </div>
       </div>
 
