@@ -1,0 +1,15 @@
+{
+  "ntfyEnabled": false,
+  "ntfyServer": "https://ntfy.sh",
+  "ntfyTopic": "replace-with-your-private-topic-name",
+  "discordUrl": "",
+  "telegramBotToken": "",
+  "telegramChatId": "",
+  "notifyOnPrintComplete": true,
+  "notifyOnFilamentChange": true,
+  "notifyOnHumidityWarning": true,
+  "notifyOnDisconnect": true,
+  "humidityThresholdPla": 65,
+  "humidityThresholdPetg": 55,
+  "humidityThresholdTpu": 55
+}

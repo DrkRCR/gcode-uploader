@@ -1,16 +1,32 @@
-# React + Vite
+# Infinity Layers — G-Code Uploader
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+A browser-based Web Serial 3D printer streamer and dashboard built with React + Vite.
 
-Currently, two official plugins are available:
+## Editions & Components
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+| Folder | Description |
+| --- | --- |
+| [root (`src/`)](.) | Original **Infinity Layers** Web Serial G-Code Streamer (port `5173`) |
+| **[`creality-print-edition/`](creality-print-edition/README.md)** | Standalone copy with **Native Creality Print LAN (`:80/:9999`)**, **Moonraker/OctoPrint (`:7125`)**, **USB auto-reconnect**, **`ntfy.sh` / Discord / Telegram phone push**, **silent Windows launcher**, and **Ender-3 V3 SE LAN presets** (port `5174`) |
+| [`desktop-widget/`](desktop-widget/) | Companion Windows system-tray widget (`InfinityLayersWidget.exe`) with live progress, temps, print controls, and Creality Bridge manager |
+| [`lite-version/`](lite-version/) | Minimal lightweight streamer build |
+| [`GCODE Uploader APK/`](GCODE%20Uploader%20APK/) | Capacitor Android wrapper |
 
-## React Compiler
+## Quick Start
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+### Original Dashboard
+```bash
+npm install
+npm run dev
+```
+Open `http://localhost:5173` in Chrome, Edge, or Brave.
 
-## Expanding the ESLint configuration
+### Creality Print Edition (Direct LAN Printing from Creality Print 6.x / OrcaSlicer)
+On Windows, simply double-click **`creality-print-edition\Setup & Start.bat`** — full guide in **[`creality-print-edition/README.md`](creality-print-edition/README.md)**.
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+### Optional Windows Desktop Widget
+```powershell
+cd desktop-widget
+.\build.ps1
+.\InfinityLayersWidget.exe
+```

@@ -9,6 +9,7 @@ $sources = @(
     "ThemePalette.cs",
     "SettingsStore.cs",
     "TelemetryServer.cs",
+    "CrealityBridgeManager.cs",
     "IconFactory.cs",
     "RingControl.cs",
     "DetailPopupWindow.cs",

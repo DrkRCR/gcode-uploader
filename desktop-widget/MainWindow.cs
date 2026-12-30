@@ -81,6 +81,7 @@ namespace InfinityLayersWidget
         private WidgetSettings _settings;
         private ThemePalette _palette;
         private TelemetryServer _telemetryServer;
+        private CrealityBridgeManager _bridgeManager;
         private PrinterTelemetry _telemetry = new PrinterTelemetry();
 
         private DispatcherTimer _uiTimer;
@@ -88,6 +89,9 @@ namespace InfinityLayersWidget
         private Forms.NotifyIcon _trayIcon;
         private Forms.ToolStripMenuItem _visibilityMenuItem;
         private Forms.ToolStripMenuItem _pauseMenuItem;
+        private Forms.ToolStripMenuItem _bridgeStatusItem;
+        private Forms.ToolStripMenuItem _bridgeToggleItem;
+        private Forms.ToolStripMenuItem _bridgeAutoStartItem;
         private Forms.ToolStripMenuItem _alwaysOnTopMenuItem;
         private Forms.ToolStripMenuItem _desktopModeMenuItem;
         private Forms.ToolStripMenuItem _normalModeMenuItem;
@@ -138,6 +142,7 @@ namespace InfinityLayersWidget
             RestorePosition();
 
             _telemetryServer = new TelemetryServer(_settings.TelemetryPort, OnTelemetryReceived);
+            _bridgeManager = new CrealityBridgeManager(_settings.CrealityDashboardUrl);
 
             SourceInitialized += delegate
             {
@@ -159,6 +164,22 @@ namespace InfinityLayersWidget
                 ApplyPlacement(_settings.Placement);
                 SettingsStore.Save(_settings);
                 _telemetryServer.Start();
+                if (_settings.AutoStartCrealityBridge && _bridgeManager.Exists)
+                {
+                    System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        string startMsg;
+                        bool started = _bridgeManager.Start(out startMsg);
+                        Dispatcher.BeginInvoke(new Action(delegate
+                        {
+                            UpdateBridgeMenuState();
+                            if (!started && _trayIcon != null)
+                            {
+                                _trayIcon.ShowBalloonTip(4000, "Creality Print Bridge", startMsg, Forms.ToolTipIcon.Warning);
+                            }
+                        }));
+                    });
+                }
                 RenderMetrics();
                 StartTimers();
             };
@@ -185,6 +206,7 @@ namespace InfinityLayersWidget
                 }
                 UnregisterGlobalHotkey();
                 _telemetryServer.Stop();
+                if (_bridgeManager != null) _bridgeManager.Stop(true);
                 SettingsStore.Save(_settings);
                 if (_trayIcon != null)
                 {
@@ -883,6 +905,57 @@ namespace InfinityLayersWidget
             };
 
             Forms.ContextMenuStrip menu = new Forms.ContextMenuStrip();
+            _bridgeStatusItem = new Forms.ToolStripMenuItem("Creality Bridge: Checking...") { Enabled = false };
+            _bridgeToggleItem = new Forms.ToolStripMenuItem("Start Creality Bridge", null, delegate
+            {
+                if (_bridgeManager == null) return;
+                bool running = _bridgeManager.IsRunning();
+                _bridgeToggleItem.Enabled = false;
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                {
+                    string msg;
+                    bool isError = false;
+                    if (running)
+                    {
+                        _bridgeManager.Stop(false);
+                        msg = "Creality Print Bridge stopped.";
+                    }
+                    else
+                    {
+                        isError = !_bridgeManager.Start(out msg);
+                    }
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        UpdateBridgeMenuState();
+                        if (_trayIcon != null)
+                        {
+                            _trayIcon.ShowBalloonTip(3000, "Creality Print Bridge", msg, isError ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Info);
+                        }
+                    }));
+                });
+            });
+            Forms.ToolStripMenuItem openCrealityItem = new Forms.ToolStripMenuItem("Open Creality Dashboard (:5174)", null, delegate
+            {
+                if (_bridgeManager == null) return;
+                _bridgeManager.OpenDashboardAsync(delegate(bool ok, string msg)
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        UpdateBridgeMenuState();
+                        if (!ok && _trayIcon != null)
+                        {
+                            _trayIcon.ShowBalloonTip(3500, "Creality Print Bridge", msg, Forms.ToolTipIcon.Warning);
+                        }
+                    }));
+                });
+            });
+            _bridgeAutoStartItem = new Forms.ToolStripMenuItem("Auto-Start Bridge with Widget", null, delegate
+            {
+                _settings.AutoStartCrealityBridge = !_settings.AutoStartCrealityBridge;
+                UpdateBridgeMenuState();
+                SettingsStore.Save(_settings);
+            });
+
             _visibilityMenuItem = new Forms.ToolStripMenuItem("Hide Widget (Ctrl+Alt+P)", null, delegate { ToggleVisibility(); });
             _pauseMenuItem = new Forms.ToolStripMenuItem("Pause / Resume Print", null, delegate
             {
@@ -925,6 +998,11 @@ namespace InfinityLayersWidget
 
             Forms.ToolStripMenuItem exitItem = new Forms.ToolStripMenuItem("Exit", null, delegate { _isExiting = true; Close(); });
 
+            menu.Items.Add(_bridgeStatusItem);
+            menu.Items.Add(_bridgeToggleItem);
+            menu.Items.Add(openCrealityItem);
+            menu.Items.Add(_bridgeAutoStartItem);
+            menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add(_visibilityMenuItem);
             menu.Items.Add(_pauseMenuItem);
             menu.Items.Add(openWebItem);
@@ -937,6 +1015,7 @@ namespace InfinityLayersWidget
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add(exitItem);
 
+            menu.Opening += delegate { UpdateBridgeMenuState(); };
             _trayIcon.ContextMenuStrip = menu;
             _trayIcon.DoubleClick += delegate { ToggleVisibility(); };
             _trayIcon.MouseClick += delegate(object s, Forms.MouseEventArgs e)
@@ -976,6 +1055,29 @@ namespace InfinityLayersWidget
             if (_alwaysOnTopMenuItem != null) _alwaysOnTopMenuItem.Checked = _settings.Placement == PlacementMode.AlwaysOnTop;
             if (_lockPosMenuItem != null) _lockPosMenuItem.Checked = _settings.LockPosition;
             if (_clickThroughMenuItem != null) _clickThroughMenuItem.Checked = _settings.ClickThrough;
+            UpdateBridgeMenuState();
+        }
+
+        private void UpdateBridgeMenuState()
+        {
+            if (_bridgeManager == null) return;
+            bool running = _bridgeManager.IsRunning();
+            if (_bridgeStatusItem != null)
+            {
+                _bridgeStatusItem.Text = !_bridgeManager.Exists
+                    ? "Creality Bridge: Not found"
+                    : (running ? "Creality Bridge: Running (:80/:9999/:7125)" : "Creality Bridge: Stopped");
+            }
+            if (_bridgeToggleItem != null)
+            {
+                _bridgeToggleItem.Text = running ? "Stop Creality Bridge" : "Start Creality Bridge";
+                _bridgeToggleItem.Enabled = _bridgeManager.Exists;
+            }
+            if (_bridgeAutoStartItem != null)
+            {
+                _bridgeAutoStartItem.Checked = _settings.AutoStartCrealityBridge;
+                _bridgeAutoStartItem.Enabled = _bridgeManager.Exists;
+            }
         }
 
         public void SnapToCorner(string corner)

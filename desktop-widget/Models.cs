@@ -116,7 +116,9 @@ namespace InfinityLayersWidget
         public bool StartWithWindows { get; set; }
         public bool NotifyPrintComplete { get; set; }
         public bool NotifyFilamentSwap { get; set; }
+        public bool AutoStartCrealityBridge { get; set; }
         public string WebAppUrl { get; set; }
+        public string CrealityDashboardUrl { get; set; }
         public int TelemetryPort { get; set; }
 
         public WidgetSettings()
@@ -137,7 +139,9 @@ namespace InfinityLayersWidget
             StartWithWindows = false;
             NotifyPrintComplete = true;
             NotifyFilamentSwap = true;
+            AutoStartCrealityBridge = true;
             WebAppUrl = "http://localhost:5173/";
+            CrealityDashboardUrl = "http://localhost:5174/";
             TelemetryPort = 17488;
         }
     }
